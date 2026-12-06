@@ -18,10 +18,10 @@ on:
         required: false
         type: string
       only:
-        description: 'both 全部、publish GitHub+官网、mirror 源码镜像、website 仅重发官网通知'
+        description: 'both 全部、publish GitHub+Gitee、mirror 源码镜像、gitee 仅重发 Gitee 与 feed'
         required: false
         type: choice
-        options: [both, publish, mirror, website]
+        options: [both, publish, mirror, gitee]
         default: both
 
 concurrency:
@@ -32,7 +32,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_REPO: aimod-cc/Agent2API
+  SOURCE_REPO: yjxhome/Agent2API
   RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
   GIVEN_TAG: ${{ inputs.tag }}
   ONLY: ${{ inputs.only }}
@@ -62,14 +62,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 .github/scripts/github-release.py validate-run --run-id "$RUN_ID"
 
-      - name: 校验官网发布连接
-        if: ${{ env.ONLY != 'mirror' }}
-        env:
-          RELEASE_PUBLISH_SECRET: ${{ secrets.RELEASE_PUBLISH_SECRET }}
-        run: python3 .github/scripts/website-release.py check
-
       - name: 取原始构建的各平台产物
-        if: ${{ env.ONLY != 'website' }}
+        if: ${{ env.ONLY != 'gitee' }}
         uses: actions/download-artifact@v8
         with:
           run-id: ${{ env.RUN_ID }}
@@ -83,7 +77,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [ "$ONLY" = website ]; then
+          if [ "$ONLY" = gitee ]; then
             tag="$GIVEN_TAG"
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?(\+[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]] || {
               printf '%s\n' '只重发官网通知时必须填写完整版本 tag' >&2; exit 1;
@@ -105,7 +99,7 @@ jobs:
           printf 'artifact=release-files-%s\n' "$RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: 读取源码版本的发布正文
-        if: ${{ env.ONLY != 'website' }}
+        if: ${{ env.ONLY != 'gitee' }}
         uses: actions/checkout@v7
         with:
           repository: ${{ env.SOURCE_REPO }}
@@ -115,14 +109,14 @@ jobs:
           persist-credentials: false
 
       - name: 保存同一份发布正文
-        if: ${{ env.ONLY != 'website' }}
+        if: ${{ env.ONLY != 'gitee' }}
         run: |
           set -euo pipefail
           git -C source log -1 --format=%B > release-assets/notes.md
           test -s release-assets/notes.md
 
       - name: 保存收尾共用的发布文件
-        if: ${{ env.ONLY != 'website' }}
+        if: ${{ env.ONLY != 'gitee' }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.assets.outputs.artifact }}
@@ -134,7 +128,7 @@ jobs:
 
   publish:
     needs: prepare
-    if: ${{ needs.prepare.result == 'success' && inputs.only != 'mirror' && inputs.only != 'website' }}
+    if: ${{ needs.prepare.result == 'success' && inputs.only != 'mirror' && inputs.only != 'gitee' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -151,85 +145,43 @@ jobs:
           name: ${{ needs.prepare.outputs.artifact }}
           path: release-assets
 
-      - name: 安装 R2 上传工具
-        run: python3 -m pip install --disable-pip-version-check boto3==1.44.1
-
-      - name: 将原始文件上传到 R2
-        env:
-          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
-          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          RELEASE_PUBLISH_SECRET: ${{ secrets.RELEASE_PUBLISH_SECRET }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: python3 .github/scripts/website-release.py prepare --directory release-assets --tag "$TAG" --manifest r2-manifest.json
-
       - name: 发布到构建仓库
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: python3 .github/scripts/github-release.py publish --directory release-assets --tag "$TAG"
 
-      - name: 保存官网发布清单
-        uses: actions/upload-artifact@v7
-        with:
-          name: website-manifest-${{ env.RUN_ID }}
-          path: r2-manifest.json
-          retention-days: 7
-          overwrite: true
-          if-no-files-found: error
-
-  website:
+  # 官网（R2 + oyl.agent2api.dev）已整体移除，发布落地到 Gitee：
+  # Release 附件挂到 yjxhome/aiapi-release，feed（releases.json / app.json）
+  # 提交到该仓库 master 分支，客户端走 raw + Gitee API 检查更新。
+  gitee:
     needs: [prepare, publish]
     if: >-
       always() && needs.prepare.result == 'success' && inputs.only != 'mirror'
-      && (inputs.only == 'website' || needs.publish.result == 'success')
+      && (inputs.only == 'gitee' || needs.publish.result == 'success')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          ref: main
-          persist-credentials: false
+          name: ${{ needs.prepare.outputs.artifact }}
+          path: release-assets
 
-      - name: 读取本轮官网发布清单
-        if: ${{ env.ONLY != 'website' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: website-manifest-${{ env.RUN_ID }}
-
-      - name: 通知官网开放完整版本
-        if: ${{ env.ONLY != 'website' }}
+      - name: 发布到 Gitee 并更新 feed
         env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_PUBLISH_SECRET: ${{ secrets.RELEASE_PUBLISH_SECRET }}
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: python3 .github/scripts/website-release.py publish --tag "$TAG" --manifest r2-manifest.json --run-id "$RUN_ID"
-
-      - name: 安装 R2 校验工具
-        if: ${{ env.ONLY == 'website' }}
-        run: python3 -m pip install --disable-pip-version-check boto3==1.44.1
-
-      - name: 只重新核对存储并通知官网
-        if: ${{ env.ONLY == 'website' }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
-          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          RELEASE_PUBLISH_SECRET: ${{ secrets.RELEASE_PUBLISH_SECRET }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: python3 .github/scripts/website-release.py register --tag "$TAG" --run-id "$RUN_ID"
+        run: python3 .github/scripts/gitee-release.py publish --directory release-assets --tag "$TAG"
 
   mirror:
     needs: [prepare, publish]
     if: >-
       always() && needs.prepare.result == 'success'
-      && (inputs.only == 'mirror' || (inputs.only != 'publish' && inputs.only != 'website' && needs.publish.result == 'success'))
+      && (inputs.only == 'mirror' || (inputs.only != 'publish' && inputs.only != 'gitee' && needs.publish.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

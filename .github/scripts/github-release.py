@@ -11,7 +11,7 @@ from website_release_common import (
 )
 
 
-SOURCE_REPO = "aimod-cc/Agent2API"
+SOURCE_REPO = "yjxhome/Agent2API"
 
 
 def validate_run(run_id):

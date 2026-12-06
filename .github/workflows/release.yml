@@ -114,7 +114,7 @@ on:
 env:
   RUST_BACKTRACE: 1
   # 源码仓库与 ref：dispatch 与手动两种入口解析成同一份
-  SOURCE_REPO: aimod-cc/Agent2API
+  SOURCE_REPO: yjxhome/Agent2API
   REF: ${{ github.event.client_payload.ref || github.event.inputs.ref }}
 
 jobs:
